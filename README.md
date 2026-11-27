@@ -8,7 +8,7 @@
   <a href="https://github.com/khkstudios/meerkat/commits/main"><img alt="Last commit" src="https://img.shields.io/github/last-commit/khkstudios/meerkat"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green"></a>
   <br>
-  <a href="https://www.python.org/"><img alt="Python 3.14" src="https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white"></a>
+  <a href="https://www.python.org/"><img alt="Python 3.12 to 3.14" src="https://img.shields.io/badge/Python-3.12%E2%80%933.14-3776AB?logo=python&logoColor=white"></a>
   <a href="https://opencv.org/"><img alt="OpenCV 5.0" src="https://img.shields.io/badge/OpenCV-5.0-5C3EE8?logo=opencv&logoColor=white"></a>
   <a href="https://onnx.ai/"><img alt="ONNX models: YuNet + SFace" src="https://img.shields.io/badge/ONNX-YuNet%20%2B%20SFace-005CED?logo=onnx&logoColor=white"></a>
   <a href="https://ai.google.dev/edge/mediapipe/solutions/vision/hand_landmarker"><img alt="MediaPipe hand tracking" src="https://img.shields.io/badge/MediaPipe-hand%20tracking-0097A7"></a>
@@ -147,6 +147,53 @@ plus wrist twist rolls it.
 
 No keyboard is needed. Optional shortcuts: `m` 2D/3D, `u` undo, `c` clear, `s` save (PNG + JSON in `data/`), `h` toggle hand skeleton, `q` quit.
 
+## Bike fit
+
+`meerkat bikefit` maps your skeleton while you sit on your bike or indoor trainer and measures
+your joint angles, using MediaPipe Pose (Apache 2.0). It needs one clip from each of four views.
+In the **front** and **back** views you pedal steadily for about 20 s. In the **left** and
+**right** views you pedal for about 20 s, then stop with *that* side's foot at 6 o'clock and hold
+still for about 5 s.
+
+```bash
+meerkat bikefit record                       # guided: front, left, back, right with this camera
+meerkat bikefit analyse --session <name>     # re-analyse a recorded session
+meerkat bikefit analyse --left l.mov --right r.mov --front f.mov --back b.mov   # phone videos
+#   --left-hold / --right-hold   separate 6 o'clock clips, if you filmed the hold on its own
+#   --crank 172.5                your crank length in mm (sets the mm scale)
+#   --model full                 ~2x faster than the default heavy model, slightly less accurate
+```
+
+**Camera height by ear.** Before each view, `record` runs a live skeleton preview and guides the
+camera height with calm beeps, like a parking sensor. High beeps mean *raise the camera* and low
+beeps mean *lower it*. They speed up as you get close. A soft two-note tone means it's right.
+Hold it there for 2 s and a chime plays, then the countdown starts by itself. The target puts
+the middle of your leg (halfway between hip and ankle) on the frame's centre line. That only
+equals "lens at mid-leg height" when the camera is **level**, so use a spirit level or a phone
+level app. Text on screen tells you to move closer or further back if you're cut off or too
+small. `--no-align` turns the preview off, and `--no-auto-start` waits for SPACE.
+
+**What you get** (in `data/bikefit/<session>/`):
+
+- **Annotated videos** for each view, with the skeleton and the camera-side leg highlighted, joint
+  angles at the knee, hip, ankle and elbow, the pedal circle and crank position, and a banner
+  during the 6 o'clock hold. Front and back videos show knee tracking against the hip–ankle line
+  and the hip and shoulder tilt.
+- **Stills** of the hold and of a typical pedal stroke at 6 o'clock.
+- **`report.md` / `report.json`**, with these measures:
+  - **Static 6 o'clock** knee angle and flexion, compared with the 25–35° Holmes guide, plus hip,
+    ankle and trunk angles.
+  - **Per pedal stroke**: most-extended knee (140–150° guide), most-bent knee, closed and open hip
+    angle, ankle range of motion, trunk and elbow angles, knee-over-pedal at 3 o'clock, and cadence.
+  - **Front and back**: knee inside/outside the hip–ankle line and its side-to-side travel (mm,
+    scaled from the pedals' rise and fall), and hip rock and tilt.
+  - **Left vs right** comparison.
+
+The report also checks the recording itself. It flags a camera that isn't square to the bike
+(the pedal path is an ellipse) or is too close (the thigh changes length), a missing or misplaced
+6 o'clock hold, too few strokes, and corrects frames where the model swapped the legs' labels.
+Angles are measured in the image plane. Guide ranges are starting points, not prescriptions.
+
 ## Measuring range
 
 ```bash
@@ -177,6 +224,7 @@ To compare setups, repeat with `--backend auraface` and `--width 1280 --height 7
 | `meerkat/shapes.py` | stroke → shape recognition, canvas items (hit-test, move, scale, rotate) |
 | `meerkat/solids.py` | 3D solids from 2D shapes, trackball rotation, shaded renderer |
 | `meerkat/gestures.py` | gesture canvas: interaction state machine, rendering, events |
+| `meerkat/bikefit.py` | bike fit: pose extraction, crank tracking, per-stroke and 6 o'clock angles, camera-height beeps, annotated video, report |
 | `meerkat/liveness.py` | MiniFASNetV2 anti-spoofing: crop, preprocessing, real/spoof logit |
 | `meerkat/secure.py` | gallery encryption (Fernet, key in the OS keychain), private writes, secure delete |
 | `meerkat/fetch.py` | model downloads pinned by SHA-256 (`meerkat fetch-models`) |
@@ -194,7 +242,7 @@ Events (emitted on change only): `entered`, `recognised`, `lost_recognition_but_
 ## Tests
 
 ```bash
-python -m unittest discover tests     # 61 tests: tracker, lock + liveness gate, distance,
+python -m unittest discover tests     # 81 tests: tracker, lock + liveness gate, distance, bike fit,
                                       # gestures, solids, encryption, forget
 ```
 
@@ -215,8 +263,8 @@ Under POPIA, face embeddings are special personal information (RESEARCH.md §11)
   `MEERKAT_GALLERY_KEY` (generate one with `meerkat gallery newkey`). Plaintext galleries from
   older versions are encrypted on first load, and the plaintext copy is overwritten and deleted.
 - **Delete my data.** `meerkat forget` lists, then securely deletes, every gallery and backup,
-  the distance calibration, the evaluation logs and the keychain key (`--all` also removes saved
-  gesture canvases). Secure deletion overwrites before unlinking. That's best effort on SSDs
+  the distance calibration, the evaluation logs, bike fit sessions (videos of you and your
+  measurements) and the keychain key (`--all` also removes saved gesture canvases). Secure deletion overwrites before unlinking. That's best effort on SSDs
   and APFS snapshots, which is why the data is encrypted in the first place.
 - **Out of git.** `data/`, `models/` and `eval/results/` are gitignored. For a Hugging Face
   upload, list files explicitly rather than relying on `.gitignore`.

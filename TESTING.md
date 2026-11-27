@@ -113,7 +113,7 @@ lost), still moving at ≥ 40% of that when let go, and heading for an edge it w
 - Unit tests (61 in total) cover the lock gate (a photo can't lock, a later spoof breaks a lock, warn mode doesn't block, unjudged faces stay unchecked), the crop and preprocessing, the real model loading and returning finite logits, the encryption round trip (ciphertext, 0600 permissions, wrong key refused), migration of a plaintext gallery, secure delete overwriting before unlinking, and which files `forget` targets.
 - Your real galleries (main + backup) were encrypted with `meerkat gallery encrypt`. The key is in the login Keychain, the files are 0600, the plaintext copies were overwritten and deleted, and the gallery still loads with all 175 embeddings.
 - `pip install -e .` installs the `meerkat` command, and `fetch-models` verifies every file's SHA-256.
-- Python 3.12 / 3.13: see the results below (fresh installs, full test suite).
+- Fresh `pip install -e .` on Python 3.12.13, 3.13.15 and 3.14.4 (macOS arm64): all 61 tests pass on each.
 
 **Not yet verified:**
 
@@ -122,6 +122,36 @@ lost), still moving at ≥ 40% of that when let go, and heading for an edge it w
 - [ ] macOS may ask for the keychain password the first time `meerkat` reads the key from a new terminal app; choose "Always Allow".
 - [ ] `meerkat forget` end to end (it's destructive: back up first if you want to keep your gallery).
 - [ ] GitHub Actions: the workflow runs on the first push. Ubuntu needs `libgl1`, which the workflow installs; this hasn't been run yet.
+
+## Bike fit (added 2026-11-27) — needs manual testing
+
+**Verified so far:** 26 unit tests on a synthetic rider with known joint angles, covering:
+
+- knee angle at the 6 o'clock hold (within 0.5°) and most-extended / most-bent knee per stroke
+  (within 1–1.5°), with the rider facing either way
+- crank radius and cadence, and detecting the hold, a hold at the wrong position, no hold, and a
+  squashed pedal path
+- following the legs through label swaps, and correcting a front view whose left/right labels are
+  the wrong way round
+- knee tracking in mm and hip rock from the back view
+- the camera-height beeps: direction, faster when closer, aligned only after a 2 s hold, silent
+  when nobody is in view, and the framing hints
+
+An end-to-end headless run of `analyse` with the real pose model wrote both annotated videos, a
+still and the report. The clip had no rider on a bike, so it only proved the pipeline runs.
+
+**Not yet verified with a real rider:**
+
+- [ ] The beeps are calm and easy to tell apart: high = raise, low = lower, two-note = aligned. The
+      countdown starts by itself after 2 s aligned. Check it's audible over a trainer.
+- [ ] MediaPipe keeps track of the legs with the bike in front of them. Note how often the report
+      says it corrected leg label swaps.
+- [ ] The static knee angle against a goniometer reading at 6 o'clock (expect within ~3–5°).
+- [ ] The pedal circle overlay sits on the pedal, and the crank clock reads right.
+- [ ] Front and back knee mm figures look plausible (scaled from the ankle's rise and fall).
+- [ ] Phone videos: portrait clips are rotated correctly, and 60 fps / 4K clips analyse in
+      reasonable time (expect about 15–30 s per 20 s clip with the heavy model on Apple Silicon).
+- [ ] The annotated MP4s play in QuickTime (avc1, with an mp4v fallback).
 
 ## Other untested paths
 

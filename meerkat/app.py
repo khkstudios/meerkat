@@ -4,6 +4,8 @@
     python -m meerkat enrol --name Keegan           # guided capture across distance bands
     python -m meerkat run                           # live recognition + tracking + HUD
     python -m meerkat gestures [--owner-only]       # draw shapes / move items with your hands
+    python -m meerkat bikefit record                # guided bike fit videos: front, left, back, right
+    python -m meerkat bikefit analyse --left l.mov --right r.mov ...   # skeleton + joint angles
     python -m meerkat gallery info | delete | encrypt
     python -m meerkat forget                        # delete all your data and the key
     python -m eval.distance_sweep --label me        # measure recognition vs distance
@@ -357,6 +359,14 @@ def cmd_gestures(a) -> int:
 
 
 # ---------------------------------------------------------------- cameras
+# ---------------------------------------------------------------- bike fit
+def cmd_bikefit(a) -> int:
+    from . import bikefit
+    if a.action == "record":
+        return bikefit.record(a, open_capture, show, draw_banner, draw_big, chime, QUIT)
+    return bikefit.cmd_analyse(a)
+
+
 def cmd_cameras(a) -> int:
     names = {c["index"]: c["name"] + (" [builtin]" if c["builtin"] else "") for c in list_cameras()}
     for c in probe_cameras():
@@ -398,10 +408,13 @@ def cmd_gallery(a) -> int:
 # ---------------------------------------------------------------- forget
 def forget_targets(include_all: bool = False) -> list:
     """Everything meerkat stores about you: face embeddings (all backends, backups), distance
-    calibration (your face width) and evaluation logs (per-frame similarity / face size)."""
+    calibration (your face width), evaluation logs (per-frame similarity / face size) and bike fit
+    sessions (videos of you and your body measurements)."""
     files = sorted(DATA_DIR.glob("gallery_*"))
     files += [CALIBRATION_FILE] if CALIBRATION_FILE.exists() else []
     files += sorted(RESULTS_DIR.glob("*")) if RESULTS_DIR.exists() else []
+    bikefit = DATA_DIR / "bikefit"  # videos of your body on the bike, and their measurements
+    files += sorted(bikefit.rglob("*")) if bikefit.exists() else []
     if include_all:  # drawings from the gesture canvas aren't personal, so only on request
         files += sorted(DATA_DIR.glob("canvas_*"))
     return [f for f in files if f.is_file()]
@@ -486,8 +499,45 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--events", default="none", help="'-' stdout, a file path, or 'none'")
     p.add_argument("--reach", type=float, default=0.1,
                    help="camera margin mapped off-canvas: the middle (1 - 2*reach) of the view "
-                        "covers the whole screen, so edges are reachable without leaving the frame")
+                        "covers the whole screen, so edges are reachable without leaving the frame; the video "
+                        "is zoomed to match, so the cursor stays on your fingertip")
     p.set_defaults(fn=cmd_gestures)
+
+    p = sub.add_parser("bikefit", help="bike fit: map your skeleton on the bike, measure knee / hip angles")
+    bsub = p.add_subparsers(dest="action", required=True)
+
+    def fit_args(q):
+        q.add_argument("--crank", type=float, default=172.5, help="crank length in mm (sets the mm scale)")
+        q.add_argument("--model", default="heavy", choices=["heavy", "full"],
+                       help="pose model: heavy = most accurate (default), full = ~2x faster")
+        q.add_argument("--no-video", action="store_true", help="skip the annotated videos (report only)")
+
+    q = bsub.add_parser("record", help="guided recording of each view with this camera, then analyse")
+    add_source_args(q)
+    q.add_argument("--views", default="front,left,back,right", help="comma-separated views, in order")
+    q.add_argument("--session", help="session folder name under data/bikefit (default: timestamp)")
+    q.add_argument("--countdown", type=float, default=10.0, help="seconds to get on the bike after SPACE")
+    q.add_argument("--spin", type=float, default=20.0, help="seconds of pedalling per view")
+    q.add_argument("--hold", type=float, default=6.0, help="seconds holding the foot at 6 o'clock (side views)")
+    q.add_argument("--no-analyse", action="store_true", help="only record")
+    q.add_argument("--no-align", dest="align", action="store_false",
+                   help="skip the camera-height beeps (live pose preview) before each view")
+    q.add_argument("--align-hold", type=float, default=2.0,
+                   help="seconds the height must stay right before it counts as aligned")
+    q.add_argument("--no-auto-start", dest="auto_start", action="store_false",
+                   help="wait for SPACE even once the camera is aligned")
+    fit_args(q)
+
+    q = bsub.add_parser("analyse", aliases=["analyze"], help="analyse clips: skeleton videos, angles, report")
+    q.add_argument("--session", help="a recorded session folder (or its name under data/bikefit)")
+    for v in ("front", "left", "back", "right"):
+        q.add_argument(f"--{v}", help=f"video of the rider from the {v}" + (
+            " (pedal, then hold this foot at 6 o'clock)" if v in ("left", "right") else ""))
+    for v in ("left", "right"):
+        q.add_argument(f"--{v}-hold", help=f"separate clip of the {v} foot held at 6 o'clock (optional)")
+    q.add_argument("--out", help="output folder (default: the session folder, or data/bikefit/<timestamp>)")
+    fit_args(q)
+    p.set_defaults(fn=cmd_bikefit)
 
     p = sub.add_parser("cameras", help="list camera indexes and whether they deliver live frames")
     p.set_defaults(fn=cmd_cameras)

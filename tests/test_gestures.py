@@ -163,6 +163,77 @@ class TestHandLogic(unittest.TestCase):
         self.assertGreater(h.palm[0], pts[[0, 5, 9, 13, 17], 0].mean())
         self.assertTrue(np.allclose(h.lm, pts))
 
+    def test_world_landmarks_survive_tilt(self):
+        """2D pixels foreshorten when the hand tilts; the 3D world landmarks don't."""
+        def world(pts2d):
+            w = np.zeros((21, 3))
+            w[:, :2] = pts2d / 1000.0  # metres-ish, hand-centred
+            return w
+
+        def tilt(w, deg):  # pitch the hand about the camera's x axis
+            a = math.radians(deg)
+            return w @ np.array([[1, 0, 0], [0, math.cos(a), -math.sin(a)], [0, math.sin(a), math.cos(a)]]).T
+
+        def project(w, at=(600, 400)):
+            return w[:, :2] * 1000.0 + at
+
+        # 1) a real pinch on a palm pitched 70 deg: palm length shrinks 3x in 2D, but the width-based
+        # palm scale and the 3D landmarks both still see the pinch
+        P = hand_pts(("index",), pinch=True)
+        P[4] = P[8] + (12, 0)                       # 0.15 x palm gap
+        W = tilt(world(P - P[0]), 70)
+        self.assertLess(pinch_ratio(project(W)), HandTracker.PINCH_ON)
+        self.assertLess(pinch_ratio(W), HandTracker.PINCH_ON)
+        ht = self.tracker()
+        hs = []
+        for i in range(6):
+            hs += ht.update([("Right", 0.9, project(W), W)], i / 30)
+        self.assertTrue(any(h.pinching for h in hs))                        # 3D: pinch
+
+        # 2) "OK" pinch: thumb pad on the curled index's last segment, tip points ~25 px apart
+        ok = hand_pts(("middle", "ring", "pinky"), at=(600, 400))
+        ok[[6, 7, 8]] = ok[5] + [(-25, -25), (-45, -20), (-55, -5)]
+        ok[4] = (ok[7] + ok[8]) / 2 + (0, 6)
+        W = world(ok - ok[0])
+        W[4, 2] = 0.03                               # 3D thinks the thumb is 30 mm off
+        ht = self.tracker()
+        hs = []
+        for i in range(6):
+            hs += ht.update([("Right", 0.9, ok, W)], i / 30)
+        self.assertTrue(any(h.pinching for h in hs))  # what you see touching on screen pinches
+
+        # 3) pointing at the camera: 2D sees curled fingers (a fist -> grab); 3D sees "point"
+        W = tilt(world(hand_pts(("index",))), 80)
+        W[[6, 7, 8]] = W[5] + np.array([[0, 0, -0.03], [0, 0, -0.055], [0, 0, -0.075]])
+        W[[10, 11, 12, 14, 15, 16, 18, 19, 20]] = W[[9, 9, 9, 13, 13, 13, 17, 17, 17]] + (0, 0.01, 0)
+        self.assertEqual(classify_pose(W), "point")
+        ht = self.tracker()
+        hs = []
+        for i in range(6):
+            hs += ht.update([("Right", 0.9, project(W), W)], i / 30)
+        self.assertFalse(any(h.fist for h in hs))
+
+    def test_cursor_slides_into_pinch_without_jumping(self):
+        ht = self.tracker()
+        frames = []
+        for gap in np.linspace(60, 4, 30):          # thumb closes on the index tip
+            p = hand_pts(("index",), at=(600, 400))
+            p[4] = p[8] + (gap, 0)
+            frames.append(p)
+        hs = self.run_seq(ht, frames)
+        targets = [h.cursor for h in hs]
+        steps = np.linalg.norm(np.diff(targets, axis=0), axis=1)
+        self.assertLess(steps.max(), 5.0)           # used to jump ~half the gap at PINCH_OFF
+        self.assertTrue(hs[-1].pinching)
+
+    def test_view_landmarks_are_in_canvas_space(self):
+        ht = self.tracker()
+        ht.reach, ht.frame_size = 0.1, (1280, 720)
+        pts = hand_pts(("index",), at=(1100, 400))
+        h = ht.update([("Right", 0.9, pts)], 0.0)[0]
+        self.assertTrue(np.allclose(h.view, ht.to_canvas(pts)))
+        self.assertTrue(np.allclose(h.cursor, h.view[8]))  # cursor drawn exactly on the fingertip
+
     def test_roll_unwraps_past_180(self):
         ht = self.tracker()
         base = hand_pts()

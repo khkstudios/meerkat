@@ -1,6 +1,6 @@
 """Download model weights into MODELS_DIR, each verified against a pinned SHA-256.
 
-    meerkat fetch-models              # detector, recogniser, liveness, hands
+    meerkat fetch-models              # detector, recogniser, liveness, hands, body pose
     meerkat fetch-models --auraface   # also AuraFace-v1 (~250 MB, needs onnxruntime)
 
 | file | from | licence |
@@ -9,6 +9,7 @@
 | SFace 2021dec | OpenCV Zoo | Apache-2.0 |
 | MiniFASNetV2 anti-spoofing | facenox/face-antispoof-onnx | Apache-2.0 code; weights trained on CelebA-Spoof (non-commercial research licence) |
 | MediaPipe hand_landmarker v1 | Google | Apache-2.0 |
+| MediaPipe pose_landmarker heavy / full v1 (bike fit) | Google | Apache-2.0 |
 | AuraFace-v1 (optional) | fal | Apache-2.0 |
 """
 from __future__ import annotations
@@ -39,6 +40,12 @@ MODELS = {
     "hand_landmarker.task": (
         "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1",
         ["https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"]),
+    "pose_landmarker_heavy.task": (
+        "64437af838a65d18e5ba7a0d39b465540069bc8aae8308de3e318aad31fcbc7b",
+        ["https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_heavy/float16/1/pose_landmarker_heavy.task"]),
+    "pose_landmarker_full.task": (
+        "5134a3aad27a58b93da0088d431f366da362b44e3ccfbe3462b3827a839011b1",
+        ["https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task"]),
 }
 OPTIONAL = {
     AURAFACE_MODEL: (None, ["https://huggingface.co/fal/AuraFace-v1/resolve/main/glintr100.onnx"]),

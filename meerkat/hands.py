@@ -81,12 +81,28 @@ def finger_extended(lm: np.ndarray, finger: str) -> bool:
     return np.linalg.norm(lm[tip] - lm[0]) > 1.15 * np.linalg.norm(lm[pip] - lm[0])
 
 
+def palm_scale(lm: np.ndarray) -> float:
+    """Palm size that survives tilt: length (wrist -> middle knuckle) foreshortens when the hand
+    pitches, width (index -> pinky knuckle) when it yaws, so take whichever is less squashed."""
+    return max(palm_size(lm), 1.3 * float(np.linalg.norm(lm[5] - lm[17])) + 1e-6)
+
+
+def _seg_dist(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
+    ab = b - a
+    t = float(np.clip(np.dot(p - a, ab) / (np.dot(ab, ab) + 1e-9), 0, 1))
+    return float(np.linalg.norm(p - (a + t * ab)))
+
+
 def pinch_ratio(lm: np.ndarray) -> float:
-    return float(np.linalg.norm(lm[4] - lm[8])) / palm_size(lm)
+    """Thumb tip to the index finger's last segment (pads touch in a pinch, not the tip points),
+    relative to palm size."""
+    gap = min(float(np.linalg.norm(lm[4] - lm[8])), _seg_dist(lm[4], lm[7], lm[8]))
+    return gap / palm_scale(lm)
 
 
 def classify_pose(lm: np.ndarray) -> str:
-    """Static pose from 21x2 landmarks: open, point, fist or other (pinch is handled separately)."""
+    """Static pose from 21x2 or 21x3 landmarks: open, point, fist or other (pinch is separate).
+    Pass 3D world landmarks when available: 3D distances don't change as the hand tilts."""
     ext = {f: finger_extended(lm, f) for f in FINGERS}
     n = sum(ext.values())
     if n == 4:
@@ -107,7 +123,7 @@ def palm_centre(lm: np.ndarray) -> np.ndarray:
 @dataclass
 class Hand:
     side: str                  # "Left" / "Right" (correct for a mirrored selfie view)
-    lm: np.ndarray             # 21x2 pixel coordinates (raw)
+    lm: np.ndarray             # 21x2 pixel coordinates (raw, camera space)
     score: float
     pose: str = "other"
     pinching: bool = False
@@ -120,6 +136,8 @@ class Hand:
     palm: np.ndarray = field(default_factory=lambda: np.zeros(2))    # smoothed palm centre (grab point)
     roll: float = 0.0          # smoothed, unwrapped in-plane hand angle (wrist -> middle knuckle), rad
     missing: int = 0
+    view: np.ndarray | None = None  # 21x2 landmarks in canvas space (for drawing over the canvas)
+    pinch_r: float = 1.0       # thumb-index gap / palm size (pinch starts below PINCH_ON)
 
 
 class _HandState:
@@ -205,23 +223,32 @@ class HandTracker:
         else:
             res = self.lm.detect_for_video(img, ts)
         raw = []
-        for lms, hd in zip(res.hand_landmarks, res.handedness):
+        worlds = getattr(res, "hand_world_landmarks", None) or [None] * len(res.hand_landmarks)
+        for lms, hd, wl in zip(res.hand_landmarks, res.handedness, worlds):
             pts = np.array([[p.x * w, p.y * h] for p in lms], np.float64)
-            raw.append((hd[0].category_name, float(hd[0].score), pts))
+            world = None if wl is None else np.array([[p.x, p.y, p.z] for p in wl], np.float64)
+            raw.append((hd[0].category_name, float(hd[0].score), pts, world))
         return self.update(raw, t)
 
-    def update(self, raw: list[tuple[str, float, np.ndarray]], t: float) -> list[Hand]:
-        """Model-independent part (unit-testable): raw (side, score, 21x2) -> stateful Hands."""
+    def update(self, raw: list[tuple], t: float) -> list[Hand]:
+        """Model-independent part (unit-testable): raw (side, score, 21x2[, 21x3 world]) -> Hands.
+
+        Pose, pinch and fist are judged on the 3D world landmarks when given (metric, hand-centred,
+        so tilting the hand doesn't foreshorten them); the 2D pixels only place things on screen."""
         seen = set()
         # if MediaPipe reports two hands with the same side, disambiguate the second one
         out = []
-        for side, score, pts in raw:
+        for side, score, pts, *rest in raw:
+            world = rest[0] if rest and rest[0] is not None else None
+            shape = world if world is not None else pts
             key = side if side not in seen else side + "2"
             seen.add(key)
             st = self.states.setdefault(key, _HandState())
             st.missing = 0
-            raw_pose = classify_pose(pts)
-            r = pinch_ratio(pts)
+            raw_pose = classify_pose(shape)
+            # pinch if either view says the fingers touch: the 2D image matches what you see on
+            # screen; the 3D landmarks catch pinches the camera sees foreshortened
+            r = pinch_ratio(pts) if world is None else min(pinch_ratio(pts), pinch_ratio(world))
 
             # fist (grab): all four fingers curled, held for a few frames
             was_fist = st.fist
@@ -246,15 +273,18 @@ class HandTracker:
                 if st.release_frames >= 2:
                     st.pinching, st.pinch_frames = False, 0
 
-            # interaction point: between thumb and index tips when pinching, index tip otherwise
-            target = (pts[4] + pts[8]) / 2 if (st.pinching or r < self.PINCH_OFF) else pts[8]
+            # interaction point: index tip when apart, sliding smoothly to the thumb-index midpoint
+            # as they close (no jump when the pinch starts)
+            k = 1.0 if st.pinching else float(np.clip((self.PINCH_OFF - r) / (self.PINCH_OFF - self.PINCH_ON), 0, 1))
+            target = pts[8] + k * ((pts[4] + pts[8]) / 2 - pts[8])
             st.pose_hist = (st.pose_hist + [raw_pose])[-5:]
             pose = max(set(st.pose_hist), key=st.pose_hist.count)  # majority vote, kills flicker
             hand = Hand(side=key, lm=pts, score=score, pose=pose, pinching=st.pinching,
                         pinch_started=st.pinching and not was, pinch_ended=was and not st.pinching,
                         cursor=st.filter(self.to_canvas(target), t), fist=st.fist,
                         fist_started=st.fist and not was_fist, fist_ended=was_fist and not st.fist,
-                        palm=st.palm_filter(self.to_canvas(palm_centre(pts)), t))
+                        palm=st.palm_filter(self.to_canvas(palm_centre(pts)), t),
+                        view=self.to_canvas(pts), pinch_r=r)
             hand.roll = self._roll(st, pts, t)
             st.last = hand
             out.append(hand)
@@ -267,7 +297,8 @@ class HandTracker:
                     # hand vanished mid-gesture: report a release so drags/strokes finish cleanly
                     end = Hand(side=key, lm=st.last.lm, score=0.0, pose="gone",
                                pinch_ended=st.pinching, fist_ended=st.fist, cursor=st.last.cursor,
-                               palm=st.last.palm, roll=st.last.roll, missing=st.missing)
+                               palm=st.last.palm, roll=st.last.roll, missing=st.missing,
+                               view=st.last.view)
                     out.append(end)
                 del self.states[key]
         return out
@@ -287,20 +318,23 @@ class HandTracker:
 
 
 def draw_hand(img: np.ndarray, hand: Hand, colour=(255, 220, 120)) -> None:
+    lm = hand.view if hand.view is not None else hand.lm
     for a, b in CONNECTIONS:
-        cv2.line(img, tuple(hand.lm[a].astype(int)), tuple(hand.lm[b].astype(int)), colour, 2, cv2.LINE_AA)
-    for p in hand.lm:
+        cv2.line(img, tuple(lm[a].astype(int)), tuple(lm[b].astype(int)), colour, 2, cv2.LINE_AA)
+    for p in lm:
         cv2.circle(img, tuple(p.astype(int)), 3, (255, 255, 255), -1, cv2.LINE_AA)
 
 
 class HandWorker:
     """Runs the hand tracker on its own thread, on the newest camera frame, while the main thread
-    draws. Results are queued in order so edge events (pinch/fist start and end) are never lost."""
+    draws. Results are queued in order so edge events (pinch/fist start and end) are never lost.
+    Each result carries the frame it was computed on, so the display can show that exact frame and
+    the skeleton/cursor sit on the hand instead of trailing it."""
 
     def __init__(self, tracker: HandTracker, cap):
         import queue
         self.tracker, self.cap = tracker, cap
-        self.results: "queue.Queue[tuple[list[Hand], float]]" = queue.Queue()
+        self.results: "queue.Queue[tuple[list[Hand], float, np.ndarray]]" = queue.Queue()
         self.running = True
         self.hz = 0.0
         self._thread = threading.Thread(target=self._loop, name="hands", daemon=True)
@@ -316,12 +350,12 @@ class HandWorker:
                 continue
             seq = new_seq
             hs = self.tracker(frame, t)
-            self.results.put((hs, t))
+            self.results.put((hs, t, frame))
             now = time.time()
             self.hz = 0.9 * self.hz + 0.1 / max(now - last, 1e-6)
             last = now
 
-    def drain(self) -> list[tuple[list[Hand], float]]:
+    def drain(self) -> list[tuple[list[Hand], float, np.ndarray]]:
         out = []
         while not self.results.empty():
             out.append(self.results.get_nowait())

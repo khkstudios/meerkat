@@ -120,7 +120,6 @@ class Canvas:
         self.exit_progress = 0.0
         self._now = 0.0
         self.flying: list[list] = []  # [item, velocity px/s, last t, end t] thrown-away items
-        self.reach_rect: tuple[int, int, int, int] | None = None  # camera area mapped to the canvas
 
     # ------------------------------------------------------------ helpers
     def snapshot(self) -> None:
@@ -417,10 +416,6 @@ class Canvas:
         cv2.rectangle(img, (x0, y0), (x1, y1), (60, 60, 230) if hot else (90, 90, 90), 2 + 2 * hot, cv2.LINE_AA)
         cv2.putText(img, "bin", (x0 + 45, y0 + 58), cv2.FONT_HERSHEY_SIMPLEX, 0.9,
                     (60, 60, 230) if hot else (160, 160, 160), 2, cv2.LINE_AA)
-        # reach box: hand positions inside it span the whole canvas
-        if self.reach_rect is not None:
-            rx0, ry0, rx1, ry1 = self.reach_rect
-            cv2.rectangle(img, (rx0, ry0), (rx1, ry1), (110, 110, 110), 1, cv2.LINE_AA)
         # swatches
         for (x, y), r, c in self.swatches:
             cv2.circle(img, (x, y), r, c, -1, cv2.LINE_AA)
@@ -479,7 +474,7 @@ class Canvas:
                 cv2.circle(img, c, 16, (255, 255, 255), 2, cv2.LINE_AA)
                 pc = tuple(int(v) for v in h.palm)  # faint palm marker: where a fist would grab
                 cv2.circle(img, pc, 6, (200, 200, 200), 1, cv2.LINE_AA)
-                label = "pinch" if h.pinching else h.pose
+                label = "pinch" if h.pinching else f"{h.pose} {h.pinch_r:.2f}"  # gap: pinch below 0.20
             cv2.putText(img, label, (c[0] + 26, c[1] - 14),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
         # clear progress
@@ -546,7 +541,7 @@ def run(a, open_capture, draw_hud, draw_banner, show, QUIT) -> int:
         owner_thread = threading.Thread(target=owner_loop, name="owner", daemon=True)
         owner_thread.start()
 
-    fps, last, hs, disp_seq = 0.0, time.time(), [], 0
+    fps, last, hs, disp_seq, hand_frame = 0.0, time.time(), [], 0, None
     print(__doc__, file=sys.stderr)
     try:
         while True:
@@ -557,14 +552,18 @@ def run(a, open_capture, draw_hud, draw_banner, show, QUIT) -> int:
                 continue
             disp_seq = seq
             locked = owner_state["locked"]
-            for res, t in worker.drain():  # every hand result, in order: no lost pinch/fist edges
+            for res, t, f in worker.drain():  # every hand result, in order: no lost pinch/fist edges
                 canvas.update(res, t, enabled=locked)
-                hs = res
+                hs, hand_frame = res, f
             now = time.time()
-            if canvas.reach_rect is None:
-                canvas.reach_rect = tracker.reach_rect()
 
-            view = cv2.convertScaleAbs(frame, alpha=0.6)  # dim the video so the drawing pops
+            # show the frame the hands were found in, so skeleton and cursor sit on the hand
+            shown = hand_frame if hand_frame is not None else frame
+            rect = tracker.reach_rect()
+            if rect is not None:  # zoom the video to the reach box: canvas and video share coordinates
+                x0, y0, x1, y1 = rect
+                shown = cv2.resize(shown[y0:y1, x0:x1], (cap.width, cap.height), interpolation=cv2.INTER_LINEAR)
+            view = cv2.convertScaleAbs(shown, alpha=0.6)  # dim the video so the drawing pops
             canvas.draw(view, hs, canvas.skeleton, now)
             fps = 0.9 * fps + 0.1 / max(now - last, 1e-6)
             last = now
